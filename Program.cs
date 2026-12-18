@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -9,12 +10,141 @@ namespace KeepOnline
 {
     internal static class Program
     {
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
         [STAThread]
         private static void Main()
         {
+            SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new MainForm());
+        }
+    }
+
+    public sealed class RoundedButton : Button
+    {
+        private bool _isHovered;
+        private bool _isPressed;
+
+        public Color NormalBackColor { get; set; }
+        public Color HoverBackColor { get; set; }
+        public Color PressedBackColor { get; set; }
+        public Color DisabledBackColor { get; set; }
+        public Color DisabledForeColor { get; set; }
+        public int CornerRadius { get; set; }
+
+        public RoundedButton()
+        {
+            CornerRadius = 10;
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw,
+                true);
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            _isHovered = true;
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            _isHovered = false;
+            _isPressed = false;
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs mevent)
+        {
+            if (mevent.Button == MouseButtons.Left)
+            {
+                _isPressed = true;
+                Invalidate();
+            }
+            base.OnMouseDown(mevent);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs mevent)
+        {
+            _isPressed = false;
+            Invalidate();
+            base.OnMouseUp(mevent);
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            Invalidate();
+            base.OnEnabledChanged(e);
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            Invalidate();
+            base.OnGotFocus(e);
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            Invalidate();
+            base.OnLostFocus(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs pevent)
+        {
+            Graphics g = pevent.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            Color bg = !Enabled
+                ? DisabledBackColor
+                : (_isPressed ? PressedBackColor : (_isHovered ? HoverBackColor : NormalBackColor));
+            Color fg = Enabled ? ForeColor : DisabledForeColor;
+
+            Rectangle rect = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (GraphicsPath path = CreateRoundedPath(rect, CornerRadius))
+            using (SolidBrush brush = new SolidBrush(bg))
+            {
+                g.FillPath(brush, path);
+            }
+
+            if (Focused && Enabled)
+            {
+                Rectangle focusRect = new Rectangle(2, 2, Width - 5, Height - 5);
+                using (GraphicsPath focusPath = CreateRoundedPath(focusRect, Math.Max(4, CornerRadius - 2)))
+                using (Pen focusPen = new Pen(Color.FromArgb(180, Color.White), 1.5f))
+                {
+                    g.DrawPath(focusPen, focusPath);
+                }
+            }
+
+            TextRenderer.DrawText(
+                g,
+                Text,
+                Font,
+                ClientRectangle,
+                fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+
+        internal static GraphicsPath CreateRoundedPath(Rectangle bounds, int radius)
+        {
+            int d = radius * 2;
+            var path = new GraphicsPath();
+            path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+            path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+            path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+            path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
         }
     }
 
@@ -35,22 +165,36 @@ namespace KeepOnline
 
         private static readonly IntPtr INJECTED_TAG = new IntPtr(0x4B454550); // "KEEP"
 
+        // --- Semantic Design Tokens ---
+        private static readonly Color WindowBg = Color.FromArgb(241, 245, 249);      // #F1F5F9
+        private static readonly Color CardBg = Color.White;                          // #FFFFFF
+        private static readonly Color CardBorder = Color.FromArgb(226, 232, 240);    // #E2E8F0
+        private static readonly Color TextPrimary = Color.FromArgb(15, 23, 42);      // #0F172A
+        private static readonly Color TextSecondary = Color.FromArgb(71, 85, 105);   // #475569
+        private static readonly Color TextMuted = Color.FromArgb(100, 116, 139);     // #64748B
+        private static readonly Color OnlineGreen = Color.FromArgb(22, 163, 74);     // #16A34A
+        private static readonly Color OnlinePillBg = Color.FromArgb(220, 252, 231);  // #DCFCE7
+        private static readonly Color OnlinePillFg = Color.FromArgb(22, 101, 52);    // #166534
+        private static readonly Color IdlePillBg = Color.FromArgb(241, 245, 249);    // #F1F5F9
+        private static readonly Color IdleDot = Color.FromArgb(148, 163, 184);       // #94A3B8
+
         // --- App State ---
         private readonly Timer _moveTimer;
         private readonly Timer _armTimer;
+        private readonly Timer _pulseTimer;
         private bool _isRunning;
         private bool _hookArmed;
         private int _moveDirection = 1;
+        private double _pulsePhase;
+        private string _statusTitle = "Stopped";
+        private string _statusDetail = "Click Start to begin mini mouse movements.";
         private POINT _lastKnownPos;
         private IntPtr _mouseHook = IntPtr.Zero;
-        private LowLevelMouseProc _hookCallback; // Keep delegate alive to prevent GC
+        private LowLevelMouseProc _hookCallback;
 
         // --- UI Controls ---
-        private readonly Label _statusBadge;
-        private readonly Label _statusLabel;
-        private readonly Label _detailLabel;
-        private readonly Button _startButton;
-        private readonly Button _stopButton;
+        private readonly RoundedButton _startButton;
+        private readonly RoundedButton _stopButton;
 
         public MainForm()
         {
@@ -58,92 +202,189 @@ namespace KeepOnline
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(340, 200);
-            BackColor = Color.FromArgb(245, 247, 250);
+            ClientSize = new Size(396, 254);
+            BackColor = WindowBg;
             Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
+            DoubleBuffered = true;
 
-            _statusBadge = new Label
-            {
-                AutoSize = false,
-                Size = new Size(12, 12),
-                Location = new Point(24, 28),
-                BackColor = Color.FromArgb(148, 163, 184)
-            };
-            MakeCircular(_statusBadge);
-
-            _statusLabel = new Label
-            {
-                Text = "Stopped",
-                Location = new Point(44, 22),
-                Size = new Size(272, 24),
-                Font = new Font("Segoe UI", 12F, FontStyle.Bold),
-                ForeColor = Color.FromArgb(30, 41, 59)
-            };
-
-            _detailLabel = new Label
-            {
-                Text = "Click Start to begin mini mouse movements.",
-                Location = new Point(24, 54),
-                Size = new Size(292, 42),
-                Font = new Font("Segoe UI", 9F, FontStyle.Regular),
-                ForeColor = Color.FromArgb(100, 116, 139)
-            };
-
-            _startButton = new Button
+            _startButton = new RoundedButton
             {
                 Text = "Start",
-                Location = new Point(24, 118),
-                Size = new Size(138, 44),
-                FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(37, 99, 235),
-                ForeColor = Color.White,
+                Location = new Point(36, 152),
+                Size = new Size(154, 44),
                 Font = new Font("Segoe UI", 10F, FontStyle.Bold),
-                Cursor = Cursors.Hand
+                ForeColor = Color.White,
+                NormalBackColor = Color.FromArgb(37, 99, 235),
+                HoverBackColor = Color.FromArgb(29, 78, 216),
+                PressedBackColor = Color.FromArgb(30, 64, 175),
+                DisabledBackColor = Color.FromArgb(226, 232, 240),
+                DisabledForeColor = Color.FromArgb(100, 116, 139),
+                Cursor = Cursors.Hand,
+                TabIndex = 0
             };
-            _startButton.FlatAppearance.BorderSize = 0;
             _startButton.Click += (s, e) => StartKeepingOnline();
 
-            _stopButton = new Button
+            _stopButton = new RoundedButton
             {
                 Text = "Stop",
-                Location = new Point(178, 118),
-                Size = new Size(138, 44),
-                FlatStyle = FlatStyle.Flat,
-                BackColor = Color.FromArgb(226, 232, 240),
-                ForeColor = Color.FromArgb(71, 85, 105),
+                Location = new Point(206, 152),
+                Size = new Size(154, 44),
                 Font = new Font("Segoe UI", 10F, FontStyle.Bold),
+                ForeColor = Color.White,
+                NormalBackColor = Color.FromArgb(220, 38, 38),
+                HoverBackColor = Color.FromArgb(185, 28, 28),
+                PressedBackColor = Color.FromArgb(153, 27, 27),
+                DisabledBackColor = Color.FromArgb(241, 245, 249),
+                DisabledForeColor = Color.FromArgb(148, 163, 184),
                 Enabled = false,
-                Cursor = Cursors.Hand
+                Cursor = Cursors.Hand,
+                TabIndex = 1
             };
-            _stopButton.FlatAppearance.BorderSize = 0;
             _stopButton.Click += (s, e) => StopKeepingOnline("Stopped by user.");
 
-            Controls.Add(_statusBadge);
-            Controls.Add(_statusLabel);
-            Controls.Add(_detailLabel);
             Controls.Add(_startButton);
             Controls.Add(_stopButton);
 
-            _moveTimer = new Timer
-            {
-                Interval = 15000 // Mini movement every 15 seconds
-            };
+            AcceptButton = _startButton;
+            CancelButton = _stopButton;
+
+            _moveTimer = new Timer { Interval = 15000 };
             _moveTimer.Tick += OnMoveTimerTick;
 
-            _armTimer = new Timer
-            {
-                Interval = 800 // Brief grace period after clicking Start
-            };
+            _armTimer = new Timer { Interval = 800 };
             _armTimer.Tick += OnArmTimerTick;
+
+            _pulseTimer = new Timer { Interval = 50 };
+            _pulseTimer.Tick += OnPulseTimerTick;
         }
 
-        private static void MakeCircular(Control control)
+        protected override void OnPaint(PaintEventArgs e)
         {
-            using (var path = new GraphicsPath())
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            // Main elevated card
+            Rectangle cardRect = new Rectangle(16, 16, ClientSize.Width - 32, ClientSize.Height - 32);
+            using (GraphicsPath cardPath = RoundedButton.CreateRoundedPath(cardRect, 14))
+            using (SolidBrush cardBrush = new SolidBrush(CardBg))
+            using (Pen borderPen = new Pen(CardBorder, 1f))
             {
-                path.AddEllipse(0, 0, control.Width, control.Height);
-                control.Region = new Region(path);
+                g.FillPath(cardBrush, cardPath);
+                g.DrawPath(borderPen, cardPath);
             }
+
+            // Header vector icon (activity pulse badge)
+            Rectangle iconBox = new Rectangle(36, 36, 32, 32);
+            Color iconBg = _isRunning ? OnlinePillBg : IdlePillBg;
+            Color iconFg = _isRunning ? OnlineGreen : TextSecondary;
+            using (GraphicsPath iconPath = RoundedButton.CreateRoundedPath(iconBox, 8))
+            using (SolidBrush iconBrush = new SolidBrush(iconBg))
+            {
+                g.FillPath(iconBrush, iconPath);
+            }
+            using (Pen pulsePen = new Pen(iconFg, 2f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+            {
+                g.DrawLines(pulsePen, new[]
+                {
+                    new Point(42, 52),
+                    new Point(47, 52),
+                    new Point(50, 44),
+                    new Point(54, 60),
+                    new Point(57, 52),
+                    new Point(62, 52)
+                });
+            }
+
+            // Status pill on top-right
+            string pillText = _isRunning ? "ONLINE" : "IDLE";
+            Rectangle pillRect = new Rectangle(ClientSize.Width - 114, 39, 78, 26);
+            using (GraphicsPath pillPath = RoundedButton.CreateRoundedPath(pillRect, 13))
+            using (SolidBrush pillBrush = new SolidBrush(_isRunning ? OnlinePillBg : IdlePillBg))
+            {
+                g.FillPath(pillBrush, pillPath);
+            }
+
+            // Animated status dot inside pill
+            int dotX = pillRect.X + 12;
+            int dotY = pillRect.Y + 9;
+            if (_isRunning)
+            {
+                double wave = (Math.Sin(_pulsePhase) + 1.0) * 0.5; // 0..1
+                int haloAlpha = (int)(110 * (1.0 - wave));
+                int haloExpand = (int)(4 * wave);
+                using (SolidBrush haloBrush = new SolidBrush(Color.FromArgb(haloAlpha, OnlineGreen)))
+                {
+                    g.FillEllipse(haloBrush, dotX - haloExpand, dotY - haloExpand, 8 + haloExpand * 2, 8 + haloExpand * 2);
+                }
+            }
+            using (SolidBrush dotBrush = new SolidBrush(_isRunning ? OnlineGreen : IdleDot))
+            {
+                g.FillEllipse(dotBrush, dotX, dotY, 8, 8);
+            }
+
+            using (Font pillFont = new Font("Segoe UI", 8F, FontStyle.Bold))
+            {
+                Rectangle pillTextRect = new Rectangle(pillRect.X + 22, pillRect.Y, pillRect.Width - 26, pillRect.Height);
+                TextRenderer.DrawText(
+                    g,
+                    pillText,
+                    pillFont,
+                    pillTextRect,
+                    _isRunning ? OnlinePillFg : TextSecondary,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
+
+            // Main status title
+            using (Font titleFont = new Font("Segoe UI", 13.5F, FontStyle.Bold))
+            {
+                Rectangle titleRect = new Rectangle(80, 34, 194, 34);
+                TextRenderer.DrawText(
+                    g,
+                    _statusTitle,
+                    titleFont,
+                    titleRect,
+                    TextPrimary,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            }
+
+            // Helper / status detail text
+            using (Font detailFont = new Font("Segoe UI", 9.25F, FontStyle.Regular))
+            {
+                Rectangle detailRect = new Rectangle(36, 82, ClientSize.Width - 72, 48);
+                TextRenderer.DrawText(
+                    g,
+                    _statusDetail,
+                    detailFont,
+                    detailRect,
+                    TextSecondary,
+                    TextFormatFlags.Left | TextFormatFlags.WordBreak);
+            }
+
+            // Subtle divider + footer spec line
+            using (Pen divPen = new Pen(CardBorder, 1f))
+            {
+                g.DrawLine(divPen, 36, 208, ClientSize.Width - 36, 208);
+            }
+            using (Font footerFont = new Font("Segoe UI", 8.25F, FontStyle.Regular))
+            {
+                Rectangle footerRect = new Rectangle(36, 212, ClientSize.Width - 72, 20);
+                TextRenderer.DrawText(
+                    g,
+                    "2px micro-move  \u2022  every 15s  \u2022  auto-stops on mouse move",
+                    footerFont,
+                    footerRect,
+                    TextMuted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
+        }
+
+        private void OnPulseTimerTick(object sender, EventArgs e)
+        {
+            _pulsePhase += 0.18;
+            if (_pulsePhase > Math.PI * 2) _pulsePhase -= Math.PI * 2;
+            Invalidate(new Rectangle(ClientSize.Width - 118, 35, 86, 34));
         }
 
         private void StartKeepingOnline()
@@ -152,23 +393,21 @@ namespace KeepOnline
 
             _isRunning = true;
             _hookArmed = false;
+            _pulsePhase = 0;
 
             _startButton.Enabled = false;
-            _startButton.BackColor = Color.FromArgb(147, 197, 253);
-
             _stopButton.Enabled = true;
-            _stopButton.BackColor = Color.FromArgb(220, 38, 38);
-            _stopButton.ForeColor = Color.White;
 
-            _statusBadge.BackColor = Color.FromArgb(34, 197, 94); // Online green
-            _statusLabel.Text = "Keeping teams online";
-            _detailLabel.Text = "Mini mouse movements active. Move your mouse to stop.";
+            _statusTitle = "Keeping teams online";
+            _statusDetail = "Mini mouse movements are active. Move your mouse to stop automatically.";
 
             SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
 
             InstallMouseHook();
             _armTimer.Start();
             _moveTimer.Start();
+            _pulseTimer.Start();
+            Invalidate();
         }
 
         private void StopKeepingOnline(string reason)
@@ -180,20 +419,17 @@ namespace KeepOnline
 
             _armTimer.Stop();
             _moveTimer.Stop();
+            _pulseTimer.Stop();
             UninstallMouseHook();
 
             SetThreadExecutionState(ES_CONTINUOUS);
 
             _startButton.Enabled = true;
-            _startButton.BackColor = Color.FromArgb(37, 99, 235);
-
             _stopButton.Enabled = false;
-            _stopButton.BackColor = Color.FromArgb(226, 232, 240);
-            _stopButton.ForeColor = Color.FromArgb(71, 85, 105);
 
-            _statusBadge.BackColor = Color.FromArgb(148, 163, 184);
-            _statusLabel.Text = "Stopped";
-            _detailLabel.Text = reason;
+            _statusTitle = "Stopped";
+            _statusDetail = reason;
+            Invalidate();
         }
 
         private void OnArmTimerTick(object sender, EventArgs e)
@@ -204,7 +440,6 @@ namespace KeepOnline
             GetCursorPos(out _lastKnownPos);
             _hookArmed = true;
 
-            // Perform an initial mini movement right after arming
             PerformMiniMouseMove();
         }
 
